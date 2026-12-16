@@ -29,9 +29,10 @@ def split_polygon(poly, line) -> list[Polygon]:
 
     Used instead of shapely.ops.split, which hands over to GEOS from GEOS
     3.15 on and then raises where the line follows an edge to within
-    roundoff. This is the algorithm shapely uses with older GEOS, so the
-    pieces do not depend on the GEOS version. Such a line can still make it
-    drop a piece; callers check the area.
+    roundoff. This is the algorithm shapely uses with older GEOS; the pieces
+    can still differ slightly between GEOS versions, which node the union
+    differently. Such a line can make it drop a piece, so callers must check
+    the area.
     """
     faces = polygonize(poly.boundary.union(line))
     shapely.prepare(poly)

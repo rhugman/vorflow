@@ -107,7 +107,8 @@ def _merge_close_vertices(grid_gdf: gpd.GeoDataFrame, rel_tol: float = VERTEX_ME
     The scale includes the coordinate magnitude because roundoff grows with
     it (e.g. UTM northings). A cell the merge would make invalid keeps its
     geometry, including one with a ring (e.g. a tiny hole) that collapses to
-    fewer than three points, which GEOS rejects (before 3.15) or drops.
+    fewer than three points, which GEOS rejects, drops or leaves as is,
+    depending on its version.
     """
     if grid_gdf.empty:
         return grid_gdf
@@ -250,23 +251,38 @@ def _strictly_inside(domain_geom, points_xy):
     return inside
 
 
+class SplitAreaError(ValueError):
+    """Cutting a cell along a line gave pieces that do not cover the cell."""
+
+
 def _split_polygon_pieces(cell_poly, line):
     """Return the polygon pieces of a cell cut by a line, covering the whole cell.
 
     Where the line runs along a cell face to within roundoff (a barrier
     site pair's face lies on the barrier segment between them), the split can
-    drop a piece. Snapping the cell to the line's vertices first makes the
-    overlap exact, so the split is retried that way when area goes missing.
+    drop or distort a piece. Snapping the cell to the line's vertices, or the
+    line to the cell's, makes the overlap exact, so the split is retried that
+    way when area goes missing. Raises SplitAreaError when more than a
+    sliver's area is still missing.
     """
-    tolerance = 1e-9 * cell_poly.area
-    pieces = split_polygon(cell_poly, line)
-    if abs(cell_poly.area - sum(piece.area for piece in pieces)) <= tolerance:
-        return pieces
-    snapped = shapely.snap(cell_poly, line, 1e-9 * cell_poly.length)
-    retried = split_polygon(snapped, line)
-    if abs(cell_poly.area - sum(piece.area for piece in retried)) <= tolerance:
-        return retried
-    return pieces
+    tolerance = 1e-9 * cell_poly.length
+    attempts = (
+        lambda: (cell_poly, line),
+        lambda: (shapely.snap(cell_poly, line, tolerance), line),
+        lambda: (cell_poly, shapely.snap(line, cell_poly, tolerance)),
+    )
+    best, best_error = [], np.inf
+    for attempt in attempts:
+        pieces = split_polygon(*attempt())
+        error = abs(cell_poly.area - sum(piece.area for piece in pieces)) / cell_poly.area
+        if error <= 1e-9:
+            return pieces
+        if error < best_error:
+            best, best_error = pieces, error
+    # At large coordinates roundoff alone can exceed 1e-9.
+    if best_error > BARRIER_SLIVER_FRACTION:
+        raise SplitAreaError(f"the pieces miss the cell area by {best_error:.2g} of it")
+    return best
 
 
 # _straddled_pieces, _fragment_merge and _merge_barrier_fragments serve the
@@ -297,8 +313,8 @@ def _snap_to_cell_vertices(piece, cell_poly):
     insert its own copy of the vertex next to the original, i.e. a
     zero-length edge the neighbouring cell does not share. A piece (or hole)
     smaller than the tolerance would collapse to a ring of fewer than three
-    points, which GEOS rejects (before 3.15) or drops, so it keeps its
-    unsnapped geometry.
+    points, which GEOS rejects, drops or leaves as is, depending on its
+    version, so it keeps its unsnapped geometry.
     """
     tolerance = 1e-9 * cell_poly.length
     try:
@@ -377,7 +393,11 @@ def _fragment_merge(piece, geometries, tree, barriers):
         shared = 0.5 * (cell.length + piece.length - merged.length)
         if shared <= best_shared:
             continue
-        if any(_straddled_pieces(merged, line) for line in barriers if merged.intersects(line)):
+        try:
+            if any(_straddled_pieces(merged, line) for line in barriers if merged.intersects(line)):
+                continue
+        except SplitAreaError:
+            # Unknown whether a barrier straddles the union, so do not merge.
             continue
         best, best_shared = (position, merged), shared
     return best
@@ -1293,7 +1313,11 @@ class VoronoiTessellator:
                     cell_geom = _polygonal_part(cell_geom.intersection(domain_geom))
                 if cell_geom.is_empty:
                     continue
-                pieces = _straddled_pieces(cell_geom, line)
+                try:
+                    pieces = _straddled_pieces(cell_geom, line)
+                except SplitAreaError:
+                    # Left to the post-hoc cut, which warns if it fails too.
+                    continue
                 if not pieces:
                     continue
                 node_xy = np.array([cell['x'], cell['y']], dtype=float)

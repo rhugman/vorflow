@@ -340,6 +340,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `GEOSException` where a barrier runs along a cell face to within roundoff,
   which stopped `VoronoiTessellator.generate()`, and merging close vertices
   could turn a tiny cell into an empty polygon.
+- Cutting a concave cell along a barrier that follows one of its faces no
+  longer loses part of the cell without a warning. The cut is retried with
+  the barrier snapped to the cell; if area is still missing, the cell is kept
+  whole and a warning is logged.
 
 ## [0.3.0] - 2026-10-15
 

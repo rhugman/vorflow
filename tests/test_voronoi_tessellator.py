@@ -11,6 +11,7 @@ from shapely.ops import unary_union
 
 from vorflow.blueprint import ConceptualMesh
 from vorflow.engine import MeshGenerator
+from vorflow._features import split_polygon
 import vorflow.tessellator as tessellator_module
 from vorflow.tessellator import VoronoiTessellator
 from vorflow.utils import boundary_connectivity_report, build_connectivity, grid_to_mfusg_disu
@@ -341,6 +342,61 @@ def test_split_pieces_keep_area_where_barrier_runs_along_a_face():
 
     assert sum(piece.area for piece in pieces) == pytest.approx(cell.area, rel=1e-12)
     assert len(pieces) == 3
+
+
+# A concave cell and a line along one of its faces that also crosses it elsewhere.
+CONCAVE_CELL = Polygon([
+    (4.38755871478095, 0.2568094135379396), (2.0844799182138574, 4.162560863453968),
+    (3.624149175332758, 7.817295210199983), (0.7911025413816832, 3.7256001111932013),
+    (-3.7993376679090556, 0.9431159852047083), (-6.417242983949582, -1.475049949591957),
+    (-3.4694873419533043, -1.8432297548417786), (-2.245400807851747, -5.853295978870595),
+    (1.8709668332094105, -5.079460366170127), (2.752543672478097, -6.383995518112183),
+    (7.243788623389592, -4.24630449562825), (4.349371241970599, -0.5340123274645189),
+])
+LINE_ALONG_CONCAVE_FACE = LineString([
+    (11.296795104482229, -11.460444936210145), (-4.824756471487422, 15.879815213202054),
+])
+
+
+def test_enforce_barriers_keeps_area_of_concave_cell_cut_along_a_face(monkeypatch):
+    """Catches a split that loses area being used without a warning (a gap in the grid)."""
+    grid = gpd.GeoDataFrame({"node_id": [0], "x": [0.0], "y": [-1.0]}, geometry=[CONCAVE_CELL])
+    tessellator = VoronoiTessellator.__new__(VoronoiTessellator)
+    monkeypatch.setattr(tessellator, "_barrier_lines", lambda: [(LINE_ALONG_CONCAVE_FACE, False)])
+
+    result = tessellator._enforce_barriers(grid)
+
+    assert len(result) > 1
+    assert result.geometry.area.sum() == pytest.approx(CONCAVE_CELL.area, rel=1e-9)
+
+
+def test_split_that_loses_area_raises_and_blocks_fragment_merge(monkeypatch):
+    """Catches incomplete pieces being returned, or a failed split read as 'no barrier here'."""
+    left, right = box(0, 0, 1, 1), box(1, 0, 1.1, 1)
+    barrier = LineString([(1, -1), (1, 2)])
+    geometries = np.array([left], dtype=object)
+    monkeypatch.setattr(tessellator_module, "split_polygon", lambda poly, line: [box(0, 0, 0.5, 1)])
+
+    with pytest.raises(tessellator_module.SplitAreaError):
+        tessellator_module._straddled_pieces(left, barrier)
+    tree = shapely.STRtree(geometries)
+    assert tessellator_module._fragment_merge(right, geometries, tree, [barrier]) is None
+
+
+@pytest.mark.parametrize('poly, line, areas', [
+    # The hole is a face of the linework but not a piece.
+    (Polygon(box(0, 0, 4, 4).exterior, [box(1, 1, 3, 3).exterior]), LineString([(2, -1), (2, 5)]), [6, 6]),
+    # Along an edge to within roundoff, then through the cell.
+    (box(0, 0, 2, 2), LineString([(0, 0), (2, 1e-16), (0, 2)]), [2, 2]),
+    # Stops inside, so nothing is cut.
+    (box(0, 0, 2, 2), LineString([(-1, 1), (1, 1)]), [4]),
+])
+def test_split_polygon_pieces(poly, line, areas):
+    """Catches holes returned as pieces, or GEOS 3.15's split raising on a line along an edge."""
+    pieces = split_polygon(poly, line)
+
+    # Roundoff slivers along the edge are allowed; callers drop them.
+    assert sorted(piece.area for piece in pieces if piece.area > 1e-9) == pytest.approx(areas)
 
 
 def test_straddled_pieces_merge_cut_point_into_nearby_cell_vertex():
