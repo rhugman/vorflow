@@ -384,6 +384,18 @@ def test_merge_close_vertices_keeps_cell_whose_hole_collapses(caplog):
     assert "  -> Kept 1 cells unmerged: merging close vertices made them invalid" in caplog.messages
 
 
+def test_merge_close_vertices_keeps_cell_that_collapses_entirely():
+    """Catches GEOS 3.15 turning a cell smaller than the merge tolerance into an empty polygon."""
+    tiny = Polygon([(5, 5), (5 + 1e-12, 5), (5, 5 + 1e-12)])
+    # Sets the coordinate scale to 20, so vertices within 2e-11 merge.
+    large = Polygon([(10, 0), (20, 0), (20, 10), (10, 10)])
+    grid = gpd.GeoDataFrame({"node_id": [0, 1]}, geometry=[tiny, large])
+
+    result = tessellator_module._merge_close_vertices(grid)
+
+    assert result.geometry.iloc[0].equals_exact(tiny, 0)
+
+
 @pytest.mark.parametrize('piece', [
     # A sliver at a cell vertex, narrower than the snap tolerance (4e-8 here).
     Polygon([(10, 10), (10 - 1e-8, 10), (10, 10 - 1e-8)]),
@@ -394,7 +406,7 @@ def test_snap_to_cell_vertices_keeps_piece_whose_ring_collapses(piece):
     """Catches GEOS raising when snapping collapses a ring of a split piece to two points."""
     cell = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
 
-    # GEOS 3.13 raises on the collapsed ring; GEOS 3.11 leaves the ring as is.
+    # GEOS 3.13 raises on the collapsed ring, 3.15 drops it, and 3.11 leaves it as is.
     assert tessellator_module._snap_to_cell_vertices(piece, cell).equals(piece)
 
 
@@ -409,7 +421,7 @@ def test_enforce_barriers_retains_cell_and_logs_warning_when_split_fails(monkeyp
     def raise_split_error(*args, **kwargs):
         raise RuntimeError("split failed")
 
-    monkeypatch.setattr(tessellator_module, "split", raise_split_error)
+    monkeypatch.setattr(tessellator_module, "split_polygon", raise_split_error)
     vorflow_logger = logging.getLogger("vorflow")
     old_propagate = vorflow_logger.propagate
     vorflow_logger.propagate = True

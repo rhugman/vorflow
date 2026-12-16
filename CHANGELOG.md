@@ -336,6 +336,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cells it crossed. The overlay with the domain also no longer adds a
   vertex to the strip's end cap on the boundary, which made Gmsh give up
   the structured strip and mesh it unstructured.
+- Works with GEOS 3.15 (shapely 2.2 on conda-forge). Its polygon split raised
+  `GEOSException` where a barrier runs along a cell face to within roundoff,
+  which stopped `VoronoiTessellator.generate()`, and merging close vertices
+  could turn a tiny cell into an empty polygon.
 
 ## [0.3.0] - 2026-10-15
 

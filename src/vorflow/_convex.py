@@ -47,8 +47,9 @@ import shapely
 from scipy.spatial import cKDTree
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry.polygon import orient
-from shapely.ops import split
 from shapely.validation import make_valid
+
+from ._features import split_polygon
 
 logger = logging.getLogger(__name__)
 
@@ -289,7 +290,7 @@ def _bisector_cut(poly: Polygon, r: int, barriers=None) -> tuple[list[Polygon], 
     if _inside_barrier_face(end, xy, barriers, tolerance):
         return _barrier_face_fan(poly, r, end), None
     snapped = shapely.snap(poly, Point(end), tolerance)
-    pieces = list(shapely.get_parts(split(snapped, LineString([vertex, end]))))
+    pieces = split_polygon(snapped, LineString([vertex, end]))
     _check_progress(poly, pieces)
     return pieces, end
 

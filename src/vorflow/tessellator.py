@@ -10,11 +10,12 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import Voronoi, cKDTree
 from shapely.geometry import Polygon, Point, MultiPolygon
-from shapely.ops import unary_union, split
+from shapely.ops import unary_union
 from shapely.validation import make_valid
 
 from . import _lloyd
 from ._log import warn_user
+from ._features import ring_count, split_polygon
 from ._convex import CONCAVE_TOLERANCE, centroid_fan_fraction, split_concave_cells, split_pinches, zone_by_area
 from ._plot import get_ax
 from ._barrier import BarrierMeshError
@@ -106,7 +107,7 @@ def _merge_close_vertices(grid_gdf: gpd.GeoDataFrame, rel_tol: float = VERTEX_ME
     The scale includes the coordinate magnitude because roundoff grows with
     it (e.g. UTM northings). A cell the merge would make invalid keeps its
     geometry, including one with a ring (e.g. a tiny hole) that collapses to
-    fewer than three points, which GEOS rejects.
+    fewer than three points, which GEOS rejects (before 3.15) or drops.
     """
     if grid_gdf.empty:
         return grid_gdf
@@ -131,6 +132,7 @@ def _merge_close_vertices(grid_gdf: gpd.GeoDataFrame, rel_tol: float = VERTEX_ME
                 merged[i] = shapely.remove_repeated_points(merged[i])
             except shapely.errors.GEOSException:
                 collapsed[k] = True
+    collapsed |= ring_count(merged[changed]) != ring_count(geoms[changed])
     invalid = changed[collapsed | ~shapely.is_valid(merged[changed])]
     merged[invalid] = geoms[invalid]
     if len(invalid):
@@ -249,19 +251,19 @@ def _strictly_inside(domain_geom, points_xy):
 
 
 def _split_polygon_pieces(cell_poly, line):
-    """Return the polygon pieces of split(cell_poly, line), covering the whole cell.
+    """Return the polygon pieces of a cell cut by a line, covering the whole cell.
 
     Where the line runs along a cell face to within roundoff (a barrier
-    site pair's face lies on the barrier segment between them), split() can
+    site pair's face lies on the barrier segment between them), the split can
     drop a piece. Snapping the cell to the line's vertices first makes the
-    overlap exact, so split is retried that way when area goes missing.
+    overlap exact, so the split is retried that way when area goes missing.
     """
     tolerance = 1e-9 * cell_poly.area
-    pieces = [piece for piece in split(cell_poly, line).geoms if isinstance(piece, (Polygon, MultiPolygon))]
+    pieces = split_polygon(cell_poly, line)
     if abs(cell_poly.area - sum(piece.area for piece in pieces)) <= tolerance:
         return pieces
     snapped = shapely.snap(cell_poly, line, 1e-9 * cell_poly.length)
-    retried = [piece for piece in split(snapped, line).geoms if isinstance(piece, (Polygon, MultiPolygon))]
+    retried = split_polygon(snapped, line)
     if abs(cell_poly.area - sum(piece.area for piece in retried)) <= tolerance:
         return retried
     return pieces
@@ -291,16 +293,19 @@ def _polygonal_part(geom):
 def _snap_to_cell_vertices(piece, cell_poly):
     """Return a split piece with cut points that land on a cell vertex merged into that vertex.
 
-    A barrier through (or within roundoff of) a cell vertex makes split()
+    A barrier through (or within roundoff of) a cell vertex makes the split
     insert its own copy of the vertex next to the original, i.e. a
     zero-length edge the neighbouring cell does not share. A piece (or hole)
     smaller than the tolerance would collapse to a ring of fewer than three
-    points, which GEOS rejects, so it keeps its unsnapped geometry.
+    points, which GEOS rejects (before 3.15) or drops, so it keeps its
+    unsnapped geometry.
     """
     tolerance = 1e-9 * cell_poly.length
     try:
         snapped = shapely.remove_repeated_points(shapely.snap(piece, cell_poly, tolerance), tolerance)
     except shapely.errors.GEOSException:
+        return piece
+    if ring_count(snapped) != ring_count(piece):
         return piece
     if not snapped.is_valid or abs(snapped.area - piece.area) > 1e-9 * cell_poly.area:
         return piece
