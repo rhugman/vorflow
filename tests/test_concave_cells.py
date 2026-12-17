@@ -19,6 +19,7 @@ from vorflow._convex import (
     reflex_vertices,
     split_concave_cells,
 )
+from vorflow._features import split_polygon
 from vorflow.utils import calculate_mesh_quality, grid_to_disv, summarize_quality
 
 
@@ -179,6 +180,20 @@ def test_bisector_cut_tries_the_next_reflex_vertex(monkeypatch):
     pieces, _ = convex._first_bisector_cut(THIN_L, reflex)
     assert tried == reflex[:2]
     assert len(pieces) >= 2
+
+
+def test_bisector_cut_splits_with_split_polygon(monkeypatch):
+    """Catches a return to shapely.ops.split, which can raise from GEOS 3.15 on."""
+    calls = []
+
+    def spy(poly, line):
+        calls.append(line)
+        return split_polygon(poly, line)
+
+    monkeypatch.setattr(convex, "split_polygon", spy)
+    pieces, _ = convex._first_bisector_cut(THIN_L, reflex_vertices(THIN_L))
+    assert len(calls) == 1
+    assert sum(piece.area for piece in pieces) == pytest.approx(THIN_L.area)
 
 
 def test_bisector_cut_raises_when_no_reflex_vertex_has_one(monkeypatch):

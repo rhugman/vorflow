@@ -11,8 +11,10 @@ import math
 
 import numpy as np
 import pandas as pd
+import shapely
 from scipy.spatial import cKDTree
 from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon
+from shapely.ops import polygonize
 from shapely.validation import make_valid
 
 # A hex_ring point's ring seeds sit at 1 x lc; every other node-bearing feature
@@ -20,6 +22,30 @@ from shapely.validation import make_valid
 # at least one cell width separates the ring from foreign nodes (closer ones
 # would cut the hexagon).
 HEX_RING_CLEARANCE = 2.0
+
+
+def split_polygon(poly, line) -> list[Polygon]:
+    """Return the pieces of a (Multi)Polygon cut by a (Multi)LineString.
+
+    Used instead of shapely.ops.split, which hands over to GEOS from GEOS
+    3.15 on and then raises where the line follows an edge to within
+    roundoff. This is the algorithm shapely uses with older GEOS; the pieces
+    can still differ slightly between GEOS versions, which node the union
+    differently. Such a line can make it drop a piece, so callers must check
+    the area.
+    """
+    faces = polygonize(poly.boundary.union(line))
+    shapely.prepare(poly)
+    # Faces may also be holes of the polygon.
+    return [face for face in faces if poly.contains(face.representative_point())]
+
+
+def ring_count(geoms):
+    """Return the number of rings (shells and holes) of each polygonal geometry."""
+    parts, owner = shapely.get_parts(np.atleast_1d(geoms), return_index=True)
+    counts = np.zeros(np.size(geoms), dtype=int)
+    np.add.at(counts, owner, np.where(shapely.is_empty(parts), 0, 1 + shapely.get_num_interior_rings(parts)))
+    return counts if np.ndim(geoms) else int(counts[0])
 
 
 def is_embedded(row) -> bool:

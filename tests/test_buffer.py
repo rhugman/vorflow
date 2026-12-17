@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 import shapely
 from shapely.geometry import LineString, Polygon, box
-from shapely.ops import split
 
 from vorflow import ConceptualMesh, MeshGenerator, VoronoiTessellator
+from vorflow._features import split_polygon
 
 pytestmark = pytest.mark.slow  # gmsh-heavy end-to-end tests
 
@@ -242,7 +242,7 @@ def _straddling_cell_count(grid, line, sliver_fraction=1e-6):
     """Count cells the line splits into at least two non-sliver pieces."""
     count = 0
     for cell in grid.geometry[grid.geometry.intersects(line)]:
-        pieces = [p for p in split(cell, line).geoms if p.area > sliver_fraction * cell.area]
+        pieces = [p for p in split_polygon(cell, line) if p.area > sliver_fraction * cell.area]
         count += len(pieces) > 1
     return count
 
